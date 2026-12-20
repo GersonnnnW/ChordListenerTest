@@ -46,4 +46,5 @@ Weakest: singing (~60%), dense full-band mixes.
 `python -m tools.guitar_finetune --batch 4` on the RTX 3070 (Windows: `py -3.13`; torch from the cu126 index, then `pip install -e ".[server,finetune,dev]"`). Train 00–02, early-stop on 03, report on 04–05. 4000 steps, ~6.6 s/step, ~7.5 h; validation onset F1 0.862 → 0.894, still rising slowly at the end (more steps might help a little). Lessons: half precision (fp16 autocast) gives NaN with this model, so it is now off by default (`--amp` to try); batch 6 fills the 8 GB card and runs 2× slower per step than batch 4. Original model backed up locally as finetune/guitar_original.onnx (not in git; git history has it).
 
 ## Ideas not yet done
+See TODO.md (open work + checklist for merging the owner's ChatGPT-made version).
 Retraining the note filter with the guitar model's activations as extra features (CPU is enough); a vocal-specific model; more full-band training data (full Slakh2100 is ~100 GB).
