@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .audio import SAMPLE_RATE
+from .parallel import in_blocks
 from .pitch import FPS, HOP
 
 _N_FFT = 1024
@@ -21,10 +22,13 @@ def spectrogram(samples: np.ndarray, n_fft: int = _N_FFT, hop: int = HOP) -> np.
     n = 1 + (len(x) - n_fft) // hop
     window = np.hanning(n_fft).astype(np.float32)
     out = np.empty((n, n_fft // 2 + 1), dtype=np.float32)
-    step = 2048  # frames per block, keeps memory flat on long files
     view = np.lib.stride_tricks.sliding_window_view(x, n_fft)[::hop]
-    for i in range(0, n, step):
-        out[i : i + step] = np.abs(np.fft.rfft(view[i : i + step] * window, axis=1))
+
+    def block(i: int, j: int) -> None:
+        bins = np.fft.rfft(view[i:j] * window, axis=1)
+        out[i:j] = np.sqrt(bins.real**2 + bins.imag**2)
+
+    in_blocks(block, n, 512)
     return out
 
 
@@ -158,15 +162,13 @@ def track_beats(env: np.ndarray, bpm: float, tightness: float | None = None) -> 
     back = np.full(n, -1, dtype=np.int64)
     offsets = np.arange(-int(round(2 * period)), -int(round(period / 2)))
     penalty = -tightness * np.log(-offsets / period) ** 2
-    for i in range(n):
-        j = i + offsets
-        valid = j >= 0
-        if not valid.any():
-            continue
-        cand = score[j[valid]] + penalty[valid]
+    furthest, nearest = int(offsets[0]), int(offsets[-1])
+    for i in range(-nearest, n):
+        first = max(0, i + furthest)  # the earliest frame the previous beat can be on
+        cand = score[first : i + nearest + 1] + penalty[first - i - furthest :]
         best = int(cand.argmax())
         score[i] = local[i] + cand[best]
-        back[i] = j[valid][best]
+        back[i] = first + best
     # Start the backtrace from the best beat near the end of the track.
     tail = max(0, n - int(period * 1.5))
     i = tail + int(score[tail:].argmax())

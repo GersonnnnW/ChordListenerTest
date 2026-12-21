@@ -39,7 +39,7 @@ Measured on a 4-core cloud VM, no GPU:
 | | |
 |---|---|
 | Analysis speed | about **60× real time** — a 4-minute MP3 in about 4 seconds, decoding included |
-| High-accuracy mode | about **8× real time** — a 3-minute song in about 23 seconds |
+| High-accuracy mode | about **20× real time** — a 3-minute song in about 8 seconds on a recent server processor (with VNNI), about 13 seconds on others |
 | 30-second preview clip, end to end | about **0.5 s** |
 | Same audio requested again | about **40 ms** (served from the result cache) |
 | Sheet music / MIDI / transposed versions of a finished analysis | a few ms each, generated on demand from the stored result |
@@ -96,7 +96,7 @@ docker run -p 8000:8000 -v chordlistener-data:/data chordlistener
 - **Download** — a PDF with a choice of what goes in it: the notes, chords, lyrics, key and tempo, each on or off, as a piano score, a lead sheet or a guitar tab. MusicXML, MIDI, a text chord chart, a text guitar tab and JSON are also offered.
 
 - **Guitar tip** — when the sounding chords are awkward on guitar (Bbm, Ab, Db…), the page suggests the capo position that turns them into easy shapes (capo 1: Am, G, C) and shows those chords with one click. This is usually why chords "look wrong" next to a chord sheet: sheets are written for the capo, the recording sounds a few semitones higher.
-- **High accuracy** — under the search and upload panels, choose *Standard*, *High accuracy: piano* or *High accuracy: guitar* before choosing a song, or change it with the drop-down next to the result afterwards. It takes about ten times longer. Piano: 95% of written notes right instead of 89%, and 93% of played notes written instead of 73%. Guitar: a smaller gain (see Accuracy). On music that is not the chosen instrument the page says "standard notes kept" and uses the standard notes, which are better there.
+- **High accuracy** — under the search and upload panels, choose *Standard*, *High accuracy: piano* or *High accuracy: guitar* before choosing a song, or change it with the drop-down next to the result afterwards. It takes about six to nine times longer. Piano: 95% of written notes right instead of 89%, and 93% of played notes written instead of 73%. Guitar: a smaller gain (see Accuracy). On music that is not the chosen instrument the page says "standard notes kept" and uses the standard notes, which are better there.
 - **Tuning** — if the recording is not at concert pitch, the page says so (for example "A = 432 Hz").
 - **Video uploads** — MP4, MOV, MKV, WebM, AVI, WMV, FLV and MPEG files are accepted directly, up to 1 GB by default, with an upload progress bar. The soundtrack is converted to MP3 on the server, used for playback when the browser cannot play the video itself, and offered as a download.
 
@@ -191,10 +191,11 @@ All settings are environment variables.
 | `CL_LYRICS` | `lrclib` | Lyrics provider; `none` disables lyric lookup |
 | `CL_MAX_SECONDS` | `900` | Longest audio analysed; anything beyond is cut off |
 | `CL_WORKERS` | `2` | Analyses running at the same time |
-| `CL_MODEL_THREADS` | all cores | CPU threads the pitch model may use per analysis |
+| `CL_MODEL_THREADS` | all cores | CPU threads one analysis may use (pitch models and spectra) |
 | `CL_CATALOG` | `itunes` | Song lookup provider; `none` disables search by name |
 | `CL_CORS_ORIGINS` | `*` | Browser origins allowed to call the API |
-| `CL_HIGH_ACCURACY` | `true` | Offer the optional high-accuracy mode (about ten times the CPU per song that uses it) |
+| `CL_HIGH_ACCURACY` | `true` | Offer the optional high-accuracy mode (about seven to ten times the CPU per song that uses it) |
+| `CL_FAST_MODELS` | `auto` | Quick 8-bit versions of the high-accuracy models, equally accurate: `auto` uses them on Linux processors with VNNI, `1` always, `0` never |
 | `CL_ADS` | `false` | Show the reserved advertising spaces on the website |
 | `CL_AD_ORIGINS` | none | Ad-network domains the page may load scripts, frames and images from (space separated) |
 | `CL_MEDIA_ORIGINS` | Apple's CDN | Origins the website may load artwork and preview audio from; change it when you plug in your own catalogue |

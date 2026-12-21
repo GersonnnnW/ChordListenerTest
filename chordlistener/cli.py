@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--vocabulary", choices=["basic", "standard", "full"], default="standard")
     a.add_argument("--beats-per-bar", type=int, choices=[3, 4])
     a.add_argument("--tempo", choices=["auto", "half", "double"], default="auto", help="count the beat at half or double the detected speed")
-    a.add_argument("--high-accuracy", nargs="?", const="piano", choices=["piano", "guitar"], help="use the large note detector for this instrument (default piano); about ten times slower")
+    a.add_argument("--high-accuracy", nargs="?", const="piano", choices=["piano", "guitar"], help="use the large note detector for this instrument (default piano); about six to nine times slower")
     a.add_argument("--transpose", type=int, default=0, help="semitones")
     a.add_argument("--title", default="")
     a.set_defaults(func=_analyze)

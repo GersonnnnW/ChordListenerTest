@@ -7,7 +7,7 @@ Each is a high-resolution transcription network in the design of Kong et al.
   guitar  Xavier Riley's guitar adaptation of it (Queen Mary University of London)
 
 They are about a thousand times larger than Basic Pitch and make an analysis
-about ten times slower, and each knows only its instrument; but on that
+about six to nine times slower, and each knows only its instrument; but on that
 instrument they find far more of the notes, with exact attack and release times.
 
 The model files (models/piano.onnx, models/guitar.onnx) are conversions of the
@@ -19,12 +19,15 @@ milliseconds. Licences and credits: models/NOTICE-*.txt.
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 import threading
 
 import numpy as np
 
 from .audio import SAMPLE_RATE
+from .parallel import in_blocks
 from .pitch import Note
 
 RATE = 16000
@@ -32,8 +35,13 @@ HOP = 160
 FPS = RATE / HOP  # 100 frames a second
 N_FFT = 2048
 MIDI_OFFSET = 21
-_SEGMENT = 1000  # frames per window: the 10 seconds the model was trained on
-_BATCH = 4
+# Frames per window, and how many at each end are left to the neighbouring window
+# (the network lacks context there). Trained on 10 s, it reads 20 s as
+# well, and long windows waste little on the overlap (30 s needs more memory).
+_SEGMENT = 2000
+_MARGIN = 100
+_BATCH = 2
+_SHORTEST = 1000
 
 ONSET_THRESHOLD = 0.3
 OFFSET_THRESHOLD = 0.3
@@ -45,6 +53,10 @@ _MODELS = {
     name: os.environ.get(f"CL_{name.upper()}_MODEL") or os.path.join(os.path.dirname(__file__), "models", f"{name}.onnx")
     for name in INSTRUMENTS
 }
+# The quick models do most of their arithmetic in 8 bits: the same accuracy,
+# about 1.6 times faster on processors with instructions for it (VNNI: Intel
+# and AMD servers since about 2019-2022). auto = use them there; CL_FAST_MODELS=1/0 decides by hand.
+FAST_MODELS = os.environ.get("CL_FAST_MODELS", "auto")
 _sessions: dict = {}
 _lock = threading.Lock()
 
@@ -58,6 +70,23 @@ def installed() -> list[str]:
     return [name for name in INSTRUMENTS if available(name)]
 
 
+def model_path(instrument: str, fast: bool) -> str:
+    path = _MODELS[instrument]
+    return path[: -len(".onnx")] + ".fast.onnx" if fast else path
+
+
+def _wants_fast(instrument: str) -> bool:
+    if FAST_MODELS == "0" or os.environ.get(f"CL_{instrument.upper()}_MODEL") or not os.path.exists(model_path(instrument, True)):
+        return False
+    if FAST_MODELS == "1":
+        return True
+    try:
+        with open("/proc/cpuinfo") as fh:
+            return any(line.startswith("flags") and "vnni" in line for line in fh)
+    except OSError:
+        return False  # not Linux: unknown, so the full model
+
+
 def _get_session(instrument: str):
     if instrument not in _sessions:
         with _lock:
@@ -69,7 +98,14 @@ def _get_session(instrument: str):
                 if threads > 0:
                     opts.intra_op_num_threads = threads
                 opts.log_severity_level = 3
-                _sessions[instrument] = ort.InferenceSession(_MODELS[instrument], opts, providers=["CPUExecutionProvider"])
+                providers = ["CPUExecutionProvider"]
+                session = None
+                if _wants_fast(instrument):
+                    try:
+                        session = ort.InferenceSession(model_path(instrument, True), opts, providers=providers)
+                    except Exception:  # ONNX Runtime raises its own unrelated classes
+                        logging.getLogger(__name__).warning("The quick %s model did not load; using the full one", instrument, exc_info=True)
+                _sessions[instrument] = session or ort.InferenceSession(model_path(instrument, False), opts, providers=providers)
     return _sessions[instrument]
 
 
@@ -78,11 +114,30 @@ def resample(samples: np.ndarray, src: int = SAMPLE_RATE, dst: int = RATE) -> np
     n = len(samples)
     if n == 0 or src == dst:
         return samples.astype(np.float32, copy=False)
-    m = int(round(n * dst / src))
-    spectrum = np.fft.rfft(samples.astype(np.float64))
+    common = math.gcd(src, dst)
+    up, down = dst // common, src // common
+    # Pad with silence to a length whose transform is quick (only small prime
+    # factors) and that maps to a whole number of samples at the new rate. An
+    # unlucky length takes twenty times as long.
+    blocks = _quick_length(-(-n // down))
+    m = blocks * up
+    spectrum = np.fft.rfft(samples.astype(np.float32, copy=False), blocks * down)
     keep = min(len(spectrum), m // 2 + 1)
-    out = np.fft.irfft(spectrum[:keep], m) * (m / n)
-    return out.astype(np.float32)
+    out = np.fft.irfft(spectrum[:keep], m) * (up / down)
+    return out[: int(round(n * dst / src))].astype(np.float32)
+
+
+def _quick_length(n: int) -> int:
+    """The smallest number from n up with no prime factor above 5."""
+    best = 1 << max(0, n - 1).bit_length()
+    five = 1
+    while five < best:
+        three = five
+        while three < best:
+            best = min(best, three << max(0, -(-n // three) - 1).bit_length())
+            three *= 3
+        five *= 5
+    return best
 
 
 _WINDOW = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N_FFT) / N_FFT)).astype(np.float32)  # periodic Hann
@@ -103,8 +158,12 @@ def _power(frames: np.ndarray, start: int, count: int) -> np.ndarray:
     out = np.zeros((count, N_FFT // 2 + 1), dtype=np.float32)
     have = max(0, min(count, len(frames) - start))
     if have:
-        spec = np.fft.rfft(frames[start : start + have] * _WINDOW, axis=1)
-        out[:have] = spec.real**2 + spec.imag**2
+
+        def block(i: int, j: int) -> None:
+            spec = np.fft.rfft(frames[start + i : start + j] * _WINDOW, axis=1)
+            out[i:j] = spec.real**2 + spec.imag**2
+
+        in_blocks(block, have, 256)
     return out
 
 
@@ -112,21 +171,20 @@ def run_model(samples: np.ndarray, instrument: str = "piano") -> dict[str, np.nd
     """The model's four (frames, 88) outputs at 100 frames a second, for 22.05 kHz audio."""
     frames = _frames(resample(samples))
     total = len(frames)
-    step = _SEGMENT // 2
-    n_windows = max(1, -(-(total - step) // step)) if total > _SEGMENT else 1
+    segment = min(_SEGMENT, max(total, _SHORTEST))  # no silence to chew through on short recordings
+    step = segment - 2 * _MARGIN
+    n_windows = 1 + max(0, -(-(total - segment) // step))
     session = _get_session(instrument)
     names = ["frame", "onset", "offset", "velocity"]
-    out = {k: np.zeros(((n_windows - 1) * step + _SEGMENT, 88), np.float32) for k in names}
+    out = {k: np.zeros(((n_windows - 1) * step + segment, 88), np.float32) for k in names}
     # Spectra are made window by window, so memory stays flat however long the song.
     for first in range(0, n_windows, _BATCH):
         idx = list(range(first, min(first + _BATCH, n_windows)))
-        batch = np.stack([_power(frames, i * step, _SEGMENT) for i in idx])
-        results = session.run(names, {"power": batch})
+        results = session.run(names, {"power": np.stack([_power(frames, i * step, segment) for i in idx])})
         for k, res in zip(names, results):
             for j, i in enumerate(idx):
-                # Keep each window's middle half; the edges lack context on one side.
-                lo = 0 if i == 0 else step // 2
-                hi = _SEGMENT if i == n_windows - 1 else _SEGMENT - step // 2
+                lo = 0 if i == 0 else _MARGIN
+                hi = segment if i == n_windows - 1 else segment - _MARGIN
                 out[k][i * step + lo : i * step + hi] = res[j, lo:hi]
     return {k: v[:total] for k, v in out.items()}
 

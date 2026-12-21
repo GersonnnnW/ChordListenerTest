@@ -158,46 +158,48 @@ def decode_events(
     peak_t, peak_f = np.nonzero(is_peak)
     order = np.argsort(-peak_t, kind="stable")  # latest first, so earlier notes stop at later ones
 
-    remaining = frames.copy()
+    # One row per key, so that walking along a note reads neighbouring memory;
+    # `level` is the same numbers, quicker to read one at a time.
+    remaining = np.array(frames.T, dtype=np.float32, order="C")
+    level = memoryview(remaining)
+    quiet = float(np.float32(frame_threshold))
     events: list[tuple[int, int, int, float, bool]] = []
     last = n_frames - 1
     for t0, f in zip(peak_t[order].tolist(), peak_f[order].tolist()):
         if t0 >= last:
             continue
-        col = remaining[:, f]
         i, k = t0 + 1, 0
         while i < last and k < energy_tolerance:
-            k = k + 1 if col[i] < frame_threshold else 0
+            k = k + 1 if level[f, i] < quiet else 0
             i += 1
         i -= k
         if i - t0 <= min_len:
             continue
-        remaining[t0:i, max(f - 1, 0) : f + 2] = 0
+        remaining[max(f - 1, 0) : f + 2, t0:i] = 0
         events.append((t0, i, f, float(frames[t0:i, f].mean()), True))
 
     # Notes with no clear attack (voice, strings, pads): grow outwards from the
     # strongest leftover activation until it fades. Visiting leftovers from
     # strongest to weakest and skipping ones already claimed is the same as
     # repeatedly searching for the maximum, without rescanning the matrix.
-    left_t, left_f = np.nonzero(remaining > frame_threshold)
-    strongest_first = np.argsort(-remaining[left_t, left_f], kind="stable")
+    left_t, left_f = np.nonzero(remaining.T > frame_threshold)
+    strongest_first = np.argsort(-remaining[left_f, left_t], kind="stable")
     for mid, f in zip(left_t[strongest_first].tolist(), left_f[strongest_first].tolist()):
-        col = remaining[:, f]
-        if col[mid] <= frame_threshold:
+        if level[f, mid] <= quiet:
             continue
-        col[mid] = 0
+        level[f, mid] = 0.0
         i, k = mid + 1, 0
         while i < last and k < energy_tolerance:
-            k = k + 1 if col[i] < frame_threshold else 0
+            k = k + 1 if level[f, i] < quiet else 0
             i += 1
         end = i - 1 - k
         hi = i
         i, k = mid - 1, 0
         while i > 0 and k < energy_tolerance:
-            k = k + 1 if col[i] < frame_threshold else 0
+            k = k + 1 if level[f, i] < quiet else 0
             i -= 1
         begin = i + 1 + k
-        remaining[max(i, 0) : hi, max(f - 1, 0) : min(f + 2, N_PITCHES)] = 0
+        remaining[max(f - 1, 0) : f + 2, max(i, 0) : hi] = 0
         if end - begin > min_len:
             events.append((begin, end, f, float(frames[begin:end, f].mean()), False))
 

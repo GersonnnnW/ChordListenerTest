@@ -462,7 +462,7 @@ def create_app(settings: Settings | None = None, catalog: CatalogProvider | None
         vocabulary: str = Form("standard", description="Chord detail: basic (major/minor), standard (adds 7ths, sus, dim, aug) or full"),
         beats_per_bar: int | None = Form(None, description="Force 3 or 4 beats per bar instead of detecting it"),
         tempo: str = Form("auto", description="auto, or half / double to count the beat at half or twice the detected speed"),
-        accuracy: str = Form("standard", description="standard; or piano / guitar: high-accuracy mode, where a large detector specialised for that instrument writes the notes when the recording is that instrument. Takes about ten times longer. (high = piano)"),
+        accuracy: str = Form("standard", description="standard; or piano / guitar: high-accuracy mode, where a large detector specialised for that instrument writes the notes when the recording is that instrument. Takes about six to nine times longer. (high = piano)"),
         title: str = Form("", max_length=200),
         artist: str = Form("", max_length=200),
         wait: bool = Query(True, description="Hold the request until the result is ready (otherwise poll the returned ID)"),

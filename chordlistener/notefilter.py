@@ -20,6 +20,7 @@ import os
 import numpy as np
 
 from .audio import SAMPLE_RATE
+from .parallel import in_blocks
 from .pitch import FPS, HOP, MIDI_OFFSET, N_PITCHES, Activations, Note, decode_events
 
 # Extra candidates are collected well below the usual thresholds; the classifier does the judging.
@@ -59,12 +60,12 @@ def candidates(act: Activations, settings: tuple[float, float, float] | None = N
     """Every note the fixed thresholds find, plus fainter ones they would have missed."""
     onset, frame, seconds = settings or (CANDIDATE_ONSET, CANDIDATE_FRAME, CANDIDATE_SECONDS)
     old = decode_events(act)
-    starts: dict[int, list[int]] = {}
+    known = np.zeros(act.frames.shape, dtype=bool)  # within four frames of a start the thresholds found
     for t0, _, f, _, _ in old:
-        starts.setdefault(f, []).append(t0)
+        known[max(0, t0 - 4) : t0 + 5, f] = True
     out: list[Candidate] = [(*event, True) for event in old]
     for event in decode_events(act, onset, frame, seconds):
-        if not any(abs(event[0] - t) <= 4 for t in starts.get(event[2], ())):
+        if not known[event[0], event[2]]:
             out.append((*event, False))
     out.sort()
     return out
@@ -77,9 +78,13 @@ def spectrum(samples: np.ndarray) -> np.ndarray:
     view = np.lib.stride_tricks.sliding_window_view(x, _N_FFT)[::_SPEC_HOP]
     window = np.hanning(_N_FFT).astype(np.float32)
     out = np.empty((len(view), _N_FFT // 2 + 1), dtype=np.float32)
-    for i in range(0, len(view), 1024):
-        out[i : i + 1024] = 20 * np.log10(np.abs(np.fft.rfft(view[i : i + 1024] * window, axis=1)) + 1e-6)
-    out -= np.median(out[:, 20:1500], axis=1, keepdims=True)
+
+    def block(i: int, j: int) -> None:
+        bins = np.fft.rfft(view[i:j] * window, axis=1)
+        level = 20 * np.log10(np.sqrt(bins.real**2 + bins.imag**2) + 1e-6)
+        out[i:j] = level - np.median(level[:, 20:1500], axis=1, keepdims=True)
+
+    in_blocks(block, len(view), 128)
     return out
 
 

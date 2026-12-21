@@ -128,3 +128,60 @@ def test_piano_in_parts_is_judged_section_by_section():
     assert all(n.velocity == 0.7 for n in early)  # the piano part: the piano model's notes
     assert all(n.velocity == 0.8 for n in late)  # the rest: the standard notes
     assert highres.merge("piano", standard, []) is None
+
+
+def _tone_song(seconds: float) -> np.ndarray:
+    t = np.arange(int(seconds * 22050)) / 22050
+    x = np.zeros_like(t, dtype=np.float32)
+    for k in range(int(seconds * 2)):
+        local = t - k * 0.5
+        f = 440 * 2 ** ((60 + (k * 5) % 24 - 69) / 12)
+        on = (local >= 0) & (local < 0.5)
+        x[on] += (np.exp(-4 * local[on]) * sum(np.sin(2 * np.pi * f * h * local[on]) / h for h in (1, 2, 3))).astype(np.float32)
+    return 0.4 * x
+
+
+def test_resampling_is_quick_and_exact_for_any_length():
+    for n in (22050, 100003, 65537):  # two of them primes
+        t = np.arange(n) / 22050
+        out = highres.resample(np.sin(2 * np.pi * 440 * t).astype(np.float32))
+        assert len(out) == round(n * 16000 / 22050)
+        middle = slice(1000, len(out) - 1000)
+        assert np.abs(out[middle] - np.sin(2 * np.pi * 440 * np.arange(len(out)) / 16000)[middle]).max() < 0.01
+    assert [highres._quick_length(n) for n in (1, 7, 11, 97, 128, 1025)] == [1, 8, 12, 100, 128, 1080]
+
+
+@pytest.mark.parametrize("instrument", highres.INSTRUMENTS)
+def test_quick_model_matches_the_full_one(instrument, monkeypatch):
+    """Fails when a full model was replaced without running tools/quantize_models.py again."""
+    samples = _tone_song(6)
+    outputs = []
+    for fast in ("0", "1"):
+        monkeypatch.setattr(highres, "FAST_MODELS", fast)
+        monkeypatch.setattr(highres, "_sessions", {})
+        assert highres._wants_fast(instrument) == (fast == "1")
+        outputs.append(highres.run_model(samples, instrument))
+    full, quick = outputs
+    assert full["onset"].max() > 0.3
+    for name in ("onset", "frame"):
+        assert np.abs(full[name] - quick[name]).mean() < 0.005
+        assert np.corrcoef(full[name].ravel(), quick[name].ravel())[0, 1] > 0.97
+
+
+def test_long_recordings_read_the_same_across_windows(monkeypatch):
+    samples = _tone_song(26)
+    whole = highres.run_model(samples, "piano")["onset"]
+    monkeypatch.setattr(highres, "_SEGMENT", 1000)
+    pieces = highres.run_model(samples, "piano")["onset"]
+    assert whole.shape == pieces.shape
+    assert np.corrcoef(whole.ravel(), pieces.ravel())[0, 1] > 0.95
+
+
+def test_quick_model_falls_back_to_the_full_one(monkeypatch, tmp_path):
+    broken = tmp_path / "piano.fast.onnx"
+    broken.write_bytes(b"not a model")
+    real = highres.model_path
+    monkeypatch.setattr(highres, "model_path", lambda i, fast: str(broken) if fast else real(i, False))
+    monkeypatch.setattr(highres, "FAST_MODELS", "1")
+    monkeypatch.setattr(highres, "_sessions", {})
+    assert highres.run_model(_tone_song(1), "piano")["frame"].shape[1] == 88
